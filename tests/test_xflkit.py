@@ -73,6 +73,27 @@ class ParseTests(unittest.TestCase):
             with open(os.path.join(d, "foil.dat")) as f:
                 self.assertEqual(f.readline().strip(), "plain")
 
+    def test_stage_converts_lednicer(self):
+        # Lednicer: counts line, then upper LE->TE and lower LE->TE, blank-line separated
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "led.dat")
+            with open(src, "w") as f:
+                f.write("LED FOIL\n 3.0 3.0\n\n0.0 0.0\n0.5 0.06\n1.0 0.0\n\n0.0 0.0\n0.5 -0.04\n1.0 0.0\n")
+            xfoil._stage_foil_file(src, d)
+            with open(os.path.join(d, "foil.dat")) as f:
+                lines = f.read().split("\n")
+        self.assertEqual(lines[0], "LED FOIL")
+        pts = [tuple(map(float, ln.split())) for ln in lines[1:] if ln.strip()]
+        self.assertEqual(pts, [(1.0, 0.0), (0.5, 0.06), (0.0, 0.0), (0.5, -0.04), (1.0, 0.0)])
+
+    def test_stage_rejects_short_lednicer(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "bad.dat")
+            with open(src, "w") as f:
+                f.write("BAD\n 5.0 5.0\n0.0 0.0\n1.0 0.0\n")
+            with self.assertRaises(XFoilError):
+                xfoil._stage_foil_file(src, d)
+
     def test_summary(self):
         rows = [{"alpha": a, "CL": 0.1 * (a + 2), "CD": 0.01, "CM": -0.05} for a in range(-4, 7)]
         for r in rows:
@@ -111,6 +132,21 @@ class SolverTests(unittest.TestCase):
             a = xfoil.run_polar(foil, 5e5, alpha=(4, 4, 1)).rows[0]
             b = xfoil.run_polar(parse_foil(path), 5e5, alpha=(4, 4, 1)).rows[0]
         self.assertAlmostEqual(a["CL"], b["CL"], delta=0.01)
+
+    def test_lednicer_file_loads(self):
+        geo = xfoil.run_geometry(parse_foil("4412"))
+        pts = list(zip(geo.x, geo.y))
+        le = min(range(len(pts)), key=lambda i: pts[i][0])
+        upper, lower = pts[: le + 1][::-1], pts[le:]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "n4412_lednicer.dat")
+            with open(path, "w") as f:
+                f.write(f"NACA 4412 LEDNICER\n{len(upper)}.0 {len(lower)}.0\n\n")
+                f.write("".join(f"{x:.6f} {y:.6f}\n" for x, y in upper) + "\n")
+                f.write("".join(f"{x:.6f} {y:.6f}\n" for x, y in lower))
+            led = xfoil.run_geometry(parse_foil(path))
+        self.assertAlmostEqual(led.max_thickness, 0.12, places=3)
+        self.assertAlmostEqual(led.max_camber, 0.04, places=3)
 
     def test_multi_reynolds_drag_falls_with_re(self):
         ps = xfoil.run_polars(parse_foil("2412"), [2e5, 1e6], alpha=(2, 2, 1))

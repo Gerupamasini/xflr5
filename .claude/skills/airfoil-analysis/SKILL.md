@@ -34,6 +34,8 @@ file is in the repo, ask them for the coordinates file, or fetch it from a sourc
 never invent coordinates.
 
 From Python: `from xflkit import parse_foil, run_polar, run_polars, run_cp, run_geometry`.
+To compare airfoils on one figure, pass polars of several foils to `xflkit.plot.plot_polars`
+(at most 8; the legend then names each foil, plus its Re when those differ).
 
 ## Workflow
 

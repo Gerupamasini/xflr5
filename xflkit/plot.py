@@ -55,11 +55,20 @@ def plot_polars(polars, path: str, title: str | None = None) -> str:
         raise ValueError(f"at most {len(SERIES)} polars per plot; split them into several figures")
     fig, axes = plt.subplots(2, 2, figsize=(10, 7.5), dpi=150)
     (ax_cl, ax_dp), (ax_ld, ax_cm) = axes
+    # Comparing airfoils: name each series by its foil (and its Re when those differ too).
+    several_foils = len({p.foil for p in polars}) > 1
+    one_flow = len({(p.reynolds, p.mach) for p in polars}) == 1
+
+    def label(p):
+        if not several_foils:
+            return _series_label(p)
+        return p.foil if one_flow else f"{p.foil}, {_series_label(p)}"
+
     for i, p in enumerate(polars):
         if not p.rows:
             continue
         a = [r["alpha"] for r in p.rows]
-        style = dict(color=SERIES[i], linewidth=1.6, marker="o", markersize=3, label=_series_label(p))
+        style = dict(color=SERIES[i], linewidth=1.6, marker="o", markersize=3, label=label(p))
         ax_cl.plot(a, [r["CL"] for r in p.rows], **style)
         ax_dp.plot([r["CD"] for r in p.rows], [r["CL"] for r in p.rows], **style)
         ax_ld.plot(a, [r["CL/CD"] for r in p.rows], **style)
@@ -77,9 +86,10 @@ def plot_polars(polars, path: str, title: str | None = None) -> str:
         ax_cl.legend(loc="lower right")
     p0 = polars[0]
     sub = f"Ncrit = {p0.ncrit:g}, xtr = {p0.xtr_top:g}/{p0.xtr_bot:g}"
-    if len(polars) == 1:
+    if len(polars) == 1 or (several_foils and one_flow):
         sub = f"{_series_label(p0)}, {sub}"
-    fig.suptitle(title or f"{p0.foil}  ({sub})", x=0.02, y=0.985, ha="left", fontsize=12)
+    head = "Airfoil comparison" if several_foils else p0.foil
+    fig.suptitle(title or f"{head}  ({sub})", x=0.02, y=0.985, ha="left", fontsize=12)
     fig.tight_layout(rect=(0, 0, 1, 0.965))
     fig.savefig(path)
     plt.close(fig)

@@ -81,8 +81,31 @@ def _stage_foil_file(src: str, workdir: str) -> None:
         raise XFoilError(f"empty airfoil file: {src}")
     if _is_number_pair(lines[0]):
         lines.insert(0, os.path.splitext(os.path.basename(src))[0])
+    lines = _lednicer_to_selig(lines)
     with open(os.path.join(workdir, "foil.dat"), "w", encoding="ascii", errors="replace") as f:
         f.write("\n".join(lines) + "\n")
+
+
+def _lednicer_to_selig(lines: list[str]) -> list[str]:
+    """Rewrite a Lednicer file (name, point counts, upper LE→TE, lower LE→TE) in Selig order.
+
+    XFoil reads only Selig order (TE → upper → LE → lower → TE); given a Lednicer file it
+    would take the count line for a point. Other files are returned unchanged.
+    """
+    pairs = []
+    for ln in lines[1:]:
+        if _is_number_pair(ln):
+            parts = ln.split()
+            pairs.append((float(parts[0]), float(parts[1])))
+    if not pairs or not (pairs[0][0] > 1.5 and pairs[0][1] > 1.5):
+        return lines
+    nu, nl = int(pairs[0][0]), int(pairs[0][1])
+    upper, lower = pairs[1 : 1 + nu], pairs[1 + nu : 1 + nu + nl]
+    if len(upper) != nu or len(lower) != nl:
+        raise XFoilError(f"Lednicer file declares {nu}+{nl} points but holds {len(pairs) - 1}")
+    if lower and upper and lower[0] == upper[0]:
+        lower = lower[1:]  # shared leading-edge point
+    return [lines[0]] + [f"{x:.7f} {y:.7f}" for x, y in upper[::-1] + lower]
 
 
 def _load_commands(foil: Foil, panels: int | None) -> list[str]:
