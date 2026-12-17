@@ -80,6 +80,14 @@ Honest reporting:
 - Lift is linear (VLM): no stall. When a strip's Cl passes its 2D Cl_max the row counts it in
   `stalled_strips` and the summary gives `alpha_first_local_stall`; say that results at and above
   it are not reliable, and that wing CL_max ≈ CL at first local stall (critical-section estimate).
+- Stall studies: compare variants at the same speed and static margin (retrim the tail
+  incidence for each), and rank them by V_trim / V_first_local_stall, with
+  V = sqrt(2mg/(ρ S CL)). Plot `span.strips` Cl / Cl_max_2d at that alpha to see where stall
+  begins. Below Re ~7e4, sections of 15% and thicker lose Cl_max quickly as Re falls (H8K
+  model, XFoil Ncrit 9: the 16.6% section 1.36 at Re 7.3e4 and 1.17 at 5.6e4, a ~15% blend
+  0.98 at 4.3e4), so the small outer chords stall first. Thinning the outer panel then does
+  far more than washout, which barely helps until the outer section's Cl_max stops being
+  limited by Re.
 - Fuselage, interference, propeller and control deflections are not modelled. A fuselage or
   hull moves the neutral point forward and lowers Cn_beta (often a lot for a deep hull); when
   sizing tails, add an empirical estimate (e.g. Raymer: ΔCm_α = K_f W_f² L_f /(c S) per deg,
