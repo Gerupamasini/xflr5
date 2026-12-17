@@ -86,6 +86,12 @@ Honest reporting:
   Cn_β,fus = −1.3 Vol/(S b)·(D_f/W_f) per rad) and say it is an estimate.
 - Sideslip keeps the wake along x (small-beta approximation) and forces act on bound
   vortices only, so an unswept flat wing shows no Cn_beta of its own.
+- Tail effectiveness at low Re: the VLM assumes a linear tail lift slope. Below Re ~1e5,
+  symmetric sections of 9% and thicker have a dead band near 0° (XFoil: NACA 0009 gives
+  0.3–0.5 of the inviscid slope within ±1.5° at Re 2e4–1e5, Ncrit 5 or 9), while thin
+  sections keep ~0.8 (NACA 0005). For small models, check the tail polar at its Re and scale
+  the tail's share of CL_alpha / Cm_alpha (VLM with tails minus wing alone) by that ratio
+  before quoting a neutral point or sizing a tail.
 - A fin whose root lies in the plane of a tilted tailplane makes the two lattices cross:
   Cn_beta then swings by tens of percent with millimetre changes. Raise the fin root a few
   mm above the tailplane (or compare ±5 mm) before quoting Cn_beta or sizing a fin.
