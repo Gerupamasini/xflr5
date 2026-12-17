@@ -1,4 +1,8 @@
-"""xflkit: run xflr5-style airfoil analyses (XFoil engine) headlessly, for scripts and for Claude."""
+"""xflkit: xflr5-style analyses, headless, for scripts and for Claude.
+
+2D airfoils with XFoil (xflkit.xfoil); 3D wings and planes with a vortex lattice method plus
+XFoil viscous drag (xflkit.vlm, xflkit.wing; these need numpy).
+"""
 
 from .xfoil import (  # noqa: F401
     Foil,
@@ -12,4 +16,4 @@ from .xfoil import (  # noqa: F401
     run_polars,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

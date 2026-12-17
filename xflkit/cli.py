@@ -155,6 +155,13 @@ def cmd_check(a) -> int:
         print(f"{name:8s} {'OK  ' + path if path else 'MISSING'}")
         ok &= bool(path)
     try:
+        import numpy  # noqa: F401
+
+        print("numpy    OK (wing / plane analysis enabled)")
+    except ImportError:
+        print("numpy    MISSING (wing / plane analysis disabled)")
+        ok = False
+    try:
         import matplotlib  # noqa: F401
 
         print("matplotlib OK (plots enabled)")
@@ -167,15 +174,142 @@ def cmd_check(a) -> int:
         except XFoilError as e:
             print(f"xfoil run FAILED: {e}")
             ok = False
+    if ok:
+        from .vlm import VLM, simple_wing
+
+        r = VLM(simple_wing(6.0, 1.0)).solve(4.0)
+        print(f"vlm run OK: rectangular AR 6 wing alpha=4 -> CL={r.CL:.4f}")
     if not ok:
         print("run: bash scripts/setup.sh")
     return 0 if ok else 1
 
 
+# --------------------------------------------------------------------------- 3D
+
+
+def _plane_table(r: dict) -> str:
+    out = io.StringIO()
+    c, rf, st = r["conditions"], r["reference"], r["stability"]
+    if r["analysis"] == "fixed_lift":
+        kind = f"fixed lift, m = {c['mass']:g} kg"
+    elif r["analysis"] == "fixed_speed":
+        kind = f"fixed speed, V = {c['speed']:g} m/s"
+    else:
+        kind = "inviscid"
+    out.write(f"# {r['plane']}: {kind}; rho = {c['rho']:g} kg/m3, nu = {c['nu']:.4g} m2/s, Ncrit = {c['ncrit']:g}\n")
+    out.write(f"# S = {rf['area']:.4g} m2, b = {rf['span']:.4g} m, AR = {rf['aspect_ratio']:.3g}, "
+              f"MAC = {rf['mac']:.4g} m (LE at x = {rf['mac_le_x']:.4g} m), {rf['panels']} panels\n")
+    cols = [("alpha", "alpha", "{:8.2f}"), ("CL", "CL", "{:8.4f}"), ("CDi", "CDi", "{:9.5f}"),
+            ("CDv", "CDv", "{:9.5f}"), ("CD", "CD", "{:9.5f}"), ("L/D", "LD", "{:7.2f}"), ("Cm", "Cm", "{:8.4f}"),
+            ("e", "e", "{:6.3f}")]
+    if r["analysis"] == "fixed_lift":
+        cols += [("V", "V", "{:7.2f}"), ("P[W]", "power_W", "{:8.2f}"), ("sink", "sink_rate", "{:6.3f}")]
+    if r["analysis"] != "inviscid":
+        cols += [("stall", "stalled_strips", "{:5d}")]
+    widths = [len(f.format(1)) if "d" not in f else 5 for _, _, f in cols]
+    out.write("".join(f"{h:>{w}}" for (h, _, _), w in zip(cols, widths)) + "\n")
+    for row in r["rows"]:
+        cells = []
+        for (_, k, f), w in zip(cols, widths):
+            v = row.get(k)
+            cells.append(f.format(v) if v is not None else f"{'-':>{w}}")
+        out.write("".join(cells) + "\n")
+    ref = "CG" if st.get("reference_is_cg") else "1/4 MAC"
+    parts = [f"moment reference x = {st['moment_reference_x']:.4g} m ({ref})"]
+    if st.get("CL_alpha_per_rad") is not None:
+        parts.append(f"CL_alpha = {st['CL_alpha_per_rad']:.3f}/rad, Cm_alpha = {st['Cm_alpha_per_rad']:.3f}/rad")
+    if st.get("neutral_point_x") is not None:
+        parts.append(f"neutral point x = {st['neutral_point_x']:.4g} m, static margin = {100 * st['static_margin']:.1f}% MAC")
+    if st.get("alpha_trim") is not None:
+        t = f"trim alpha = {st['alpha_trim']:.2f} deg, CL = {st['CL_trim']:.3f}"
+        if st.get("V_trim"):
+            t += f", V = {st['V_trim']:.2f} m/s"
+        parts.append(t)
+    out.write("# stability: " + "; ".join(parts) + "\n")
+    if r["summary"]:
+        out.write("# summary: " + ", ".join(f"{k}={_fmt(v)}" for k, v in r["summary"].items()) + "\n")
+    for n in r["notes"]:
+        out.write(f"# note: {n}\n")
+    return out.getvalue()
+
+
+def _run_3d(a, plane) -> int:
+    from .wing import Conditions, analyze
+
+    if a.mass is not None:
+        plane.mass = a.mass
+    if a.cg is not None:
+        plane.cg = (a.cg[0], a.cg[1] if len(a.cg) > 1 else 0.0)
+    if a.speed is not None and a.mass is not None:
+        raise ValueError("give either --speed (fixed speed) or --mass (fixed lift), not both")
+    mass = plane.mass if a.speed is None else None
+    cond = Conditions(speed=a.speed, mass=mass, rho=a.rho, nu=a.nu, ncrit=a.ncrit, viscous=not a.inviscid)
+    start, end, step = a.alpha
+    n = int(math.floor(abs(end - start) / abs(step) + 1e-9)) + 1
+    alphas = [start + i * abs(step) * (1 if end >= start else -1) for i in range(n)]
+    res = analyze(plane, alphas, cond, ny=a.ny, span_alpha=a.span_alpha,
+                  log=lambda m: print(m, file=sys.stderr))
+    if a.format == "json":
+        _emit(json.dumps(res, indent=1) + "\n", a.output)
+    else:
+        _emit(_plane_table(res), a.output)
+    if a.plot:
+        from .plot import plot_plane_polars
+
+        print(f"wrote {plot_plane_polars(res, a.plot)}", file=sys.stderr)
+    if a.span_plot:
+        from .plot import plot_span
+
+        print(f"wrote {plot_span(res, plane, a.span_plot, a.ny)}", file=sys.stderr)
+    return 0
+
+
+def cmd_wing(a) -> int:
+    from .vlm import plane_to_dict, simple_wing
+
+    plane = simple_wing(a.span, a.root_chord, a.tip_chord, sweep=a.sweep, dihedral=a.dihedral, twist=a.twist,
+                        foil=a.foil, tip_foil=a.tip_foil, nx=a.nx, ny=a.ny, name=a.name)
+    if a.save_plane:
+        if a.mass is not None:
+            plane.mass = a.mass
+        if a.cg is not None:
+            plane.cg = (a.cg[0], a.cg[1] if len(a.cg) > 1 else 0.0)
+        with open(a.save_plane, "w") as f:
+            json.dump(plane_to_dict(plane), f, indent=2)
+        print(f"wrote {a.save_plane}", file=sys.stderr)
+    return _run_3d(a, plane)
+
+
+def cmd_plane(a) -> int:
+    from .vlm import load_plane
+
+    return _run_3d(a, load_plane(a.file))
+
+
+def _add_3d_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--alpha", type=float, nargs=3, default=[-4.0, 12.0, 1.0], metavar=("START", "END", "STEP"),
+                   help="angle-of-attack sweep in degrees (default -4 12 1)")
+    p.add_argument("--speed", type=float, help="fixed-speed analysis at this airspeed (m/s)")
+    p.add_argument("--mass", type=float, help="fixed-lift analysis for this mass (kg): speed follows from L = mg")
+    p.add_argument("--cg", type=float, nargs="+", metavar="X [Z]", help="centre of gravity x [z] (m): moment "
+                   "reference, static margin and trim")
+    p.add_argument("--rho", type=float, default=1.225, help="air density kg/m3 (default 1.225)")
+    p.add_argument("--nu", type=float, default=1.461e-5, help="kinematic viscosity m2/s (default 1.461e-5)")
+    p.add_argument("--ncrit", type=float, default=9.0, help="Ncrit of the XFoil polars (default 9)")
+    p.add_argument("--inviscid", action="store_true", help="skip viscous drag (no XFoil runs)")
+    p.add_argument("--ny", type=int, default=20, help="spanwise panels per half surface when sections set none (default 20)")
+    p.add_argument("--span-alpha", type=float, help="alpha for the spanwise output (default: trim, else best L/D)")
+    p.add_argument("--format", choices=["table", "json"], default="table")
+    p.add_argument("-o", "--output")
+    p.add_argument("--plot", metavar="PNG", help="save polar plots (CL, drag polar, L/D, Cm, power, sink)")
+    p.add_argument("--span-plot", metavar="PNG", help="save spanwise Cl / loading plot with top and front views")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="python3 -m xflkit",
-        description="Airfoil analysis with XFoil (the 2D solver used by xflr5), headless.",
+        description="xflr5-style analysis, headless: airfoils with XFoil (polar, cp, foil) and "
+                    "wings / planes with a vortex lattice method plus XFoil viscous drag (wing, plane).",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -207,6 +341,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output")
     p.set_defaults(func=cmd_foil)
 
+    p = sub.add_parser("wing", help="3D analysis (VLM + XFoil polars) of a straight-tapered wing")
+    p.add_argument("--span", type=float, required=True, help="tip-to-tip span (m)")
+    p.add_argument("--root-chord", type=float, required=True, help="root chord (m)")
+    p.add_argument("--tip-chord", type=float, help="tip chord (m; default = root chord)")
+    p.add_argument("--sweep", type=float, default=0.0, help="leading-edge sweep (deg)")
+    p.add_argument("--dihedral", type=float, default=0.0, help="dihedral (deg)")
+    p.add_argument("--twist", type=float, default=0.0, help="tip twist (deg, negative = washout)")
+    p.add_argument("--foil", default="flat", help="root airfoil: NACA digits, .dat file or 'flat'")
+    p.add_argument("--tip-foil", help="tip airfoil (default: same as root)")
+    p.add_argument("--nx", type=int, default=8, help="chordwise panels (default 8)")
+    p.add_argument("--name", default="wing")
+    p.add_argument("--save-plane", metavar="JSON", help="also write the wing as a plane file for later editing")
+    _add_3d_args(p)
+    p.set_defaults(func=cmd_wing)
+
+    p = sub.add_parser("plane", help="3D analysis of a plane described in a JSON file (wing, elevator, fin...)")
+    p.add_argument("file", help="plane definition (.json); see examples/glider.json")
+    _add_3d_args(p)
+    p.set_defaults(func=cmd_plane)
+
     p = sub.add_parser("check", help="verify that XFoil and Xvfb work")
     p.set_defaults(func=cmd_check)
     return ap
@@ -216,6 +370,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except XFoilError as e:
+    except (XFoilError, ValueError, FileNotFoundError, json.JSONDecodeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

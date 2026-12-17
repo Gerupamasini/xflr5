@@ -14,10 +14,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 XFOIL_BIN = os.environ.get("XFOIL_BIN", "xfoil")
+POINT_TIMEOUT = 5.0  # s on one operating point before XFoil is considered stuck
+_POINT_RE = re.compile(r"a =\s*([-\d.]+)\s+CL =\s*([-\d.]+)")
 
 
 class XFoilError(RuntimeError):
@@ -131,30 +135,68 @@ def virtual_display():
             proc.kill()
 
 
-def _run_xfoil(commands: list[str], workdir: str, env: dict, timeout: float) -> str:
+def _exec_xfoil(commands: list[str], workdir: str, env: dict, timeout: float,
+                point_timeout: float | None = None, track: int = 0) -> tuple[str, str]:
+    """Run XFoil on a command script. Returns (output, status), status 'ok', 'crash' or 'timeout'.
+
+    The Ubuntu build traps floating-point errors, and past stall XFoil can grind for minutes
+    on one diverging point. Both end the run early; the output so far (and the polar file,
+    which XFoil appends point by point) is kept. point_timeout stops a run that stays on the
+    same operating point (group `track` of the "a = .. CL = .." progress line) for that long.
+    """
     exe = shutil.which(XFOIL_BIN)
     if not exe:
         raise XFoilError(f"'{XFOIL_BIN}' not found on PATH; run scripts/setup.sh")
     script = "\n".join(commands + ["", "", "quit", ""])
+    proc = subprocess.Popen(
+        [exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, cwd=workdir, env=env,
+    )
+    lines: list[str] = []
+    state = {"key": None, "since": time.monotonic()}
+
+    def reader():
+        for ln in proc.stdout:
+            lines.append(ln)
+            m = _POINT_RE.search(ln)
+            if m and m.group(track + 1) != state["key"]:
+                state["key"], state["since"] = m.group(track + 1), time.monotonic()
+
+    th = threading.Thread(target=reader, daemon=True)
+    th.start()
     try:
-        proc = subprocess.run(
-            [exe],
-            input=script,
-            capture_output=True,
-            text=True,
-            cwd=workdir,
-            env=env,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as e:
-        raise XFoilError(f"XFoil timed out after {timeout:.0f} s") from e
-    out = proc.stdout + proc.stderr
-    if "Program received signal" in out:
-        raise XFoilError("XFoil crashed:\n" + out[-2000:])
+        proc.stdin.write(script)
+        proc.stdin.close()
+    except BrokenPipeError:
+        pass
+    t0 = time.monotonic()
+    status = None
+    while proc.poll() is None:
+        now = time.monotonic()
+        if now - t0 > timeout or (point_timeout and state["key"] and now - state["since"] > point_timeout):
+            proc.kill()
+            status = "timeout"
+            break
+        time.sleep(0.02)
+    proc.wait()
+    th.join(timeout=5)
+    proc.stdout.close()
+    out = "".join(lines)
+    if status:
+        return out, status
     if "designation not implemented" in out:
         raise XFoilError("XFoil does not implement this NACA designation (use 4-digit or 5-digit 210-250 series)")
     if "No airfoil available" in out or "File OPEN error" in out or "File READ error" in out:
         raise XFoilError("XFoil could not load the airfoil; check the .dat file (x y pairs, TE-upper-LE-lower-TE)")
+    return out, ("crash" if "Program received signal" in out else "ok")
+
+
+def _run_xfoil(commands: list[str], workdir: str, env: dict, timeout: float) -> str:
+    out, status = _exec_xfoil(commands, workdir, env, timeout)
+    if status == "timeout":
+        raise XFoilError(f"XFoil timed out after {timeout:.0f} s")
+    if status == "crash":
+        raise XFoilError("XFoil crashed:\n" + out[-2000:])
     return out
 
 
@@ -173,6 +215,7 @@ class Polar:
     xtr_bot: float
     rows: list[dict] = field(default_factory=list)  # one dict per converged point
     requested: int = 0  # number of operating points asked for
+    skipped: list = field(default_factory=list)  # points where XFoil crashed or hung
 
     @property
     def failed(self) -> int:
@@ -191,6 +234,7 @@ class Polar:
             "xtr_bot": self.xtr_bot,
             "points_requested": self.requested,
             "points_converged": len(self.rows),
+            "points_where_xfoil_failed": self.skipped,
             "summary": self.summary(),
             "rows": self.rows,
         }
@@ -233,23 +277,29 @@ def _frange_count(start: float, end: float, step: float) -> int:
     return int(math.floor(abs(end - start) / abs(step) + 1e-9)) + 1
 
 
-def _sweep_commands(var: str, start: float, end: float, step: float) -> list[str]:
-    """Sweep from the value nearest zero outwards, as xflr5 does, for better convergence."""
-    cmd_single = "alfa" if var == "alpha" else "cl"
-    cmd_seq = "aseq" if var == "alpha" else "cseq"
+def _branches(start: float, end: float, step: float) -> list[tuple[float, float, float]]:
+    """Split a sweep into branches that start from the value nearest zero, as xflr5 does."""
     step = abs(step) or 1.0
     lo, hi = min(start, end), max(start, end)
     if lo == hi:
-        return [f"{cmd_single} {lo:g}"]
+        return [(lo, lo, step)]
     if lo < 0 < hi:
-        return [
-            f"{cmd_seq} 0 {hi:g} {step:g}",
-            "init",  # restart the boundary layer from scratch for the other branch
-            f"{cmd_seq} 0 {lo:g} {-step:g}",
-        ]
+        return [(0.0, hi, step), (0.0, lo, -step)]
     if lo >= 0:
-        return [f"{cmd_seq} {lo:g} {hi:g} {step:g}"]
-    return [f"{cmd_seq} {hi:g} {lo:g} {-step:g}"]
+        return [(lo, hi, step)]
+    return [(hi, lo, -step)]
+
+
+def _sweep_commands(var: str, start: float, end: float, step: float) -> list[str]:
+    """XFoil commands for the whole sweep, branches separated by a boundary-layer reset."""
+    cmd_single = "alfa" if var == "alpha" else "cl"
+    cmd_seq = "aseq" if var == "alpha" else "cseq"
+    cmds = []
+    for i, (a, b, d) in enumerate(_branches(start, end, step)):
+        if i:
+            cmds.append("init")  # restart the boundary layer from scratch for the other branch
+        cmds.append(f"{cmd_single} {a:g}" if a == b else f"{cmd_seq} {a:g} {b:g} {d:g}")
+    return cmds
 
 
 def _oper_setup(reynolds: float, mach: float, ncrit: float, xtr_top: float, xtr_bot: float,
@@ -284,26 +334,44 @@ def run_polar(
         raise XFoilError("give an alpha or a CL range")
     start, end, step = rng
     n = _frange_count(start, end, step)
-    with tempfile.TemporaryDirectory(prefix="xfoil_") as wd:
+    budget = timeout or 20 + 0.6 * n  # a healthy point takes well under 0.1 s
+    name, found, skipped = "", {}, []
+    with tempfile.TemporaryDirectory(prefix="xfoil_") as wd, contextlib.ExitStack() as stack:
+        if env is None:
+            env = stack.enter_context(virtual_display())
         if foil.kind == "file":
             _stage_foil_file(foil.value, wd)
-        cmds = _load_commands(foil, panels)
-        cmds += _oper_setup(reynolds, mach, ncrit, xtr_top, xtr_bot, iterations)
-        cmds += ["pacc", "polar.txt", ""]
-        cmds += _sweep_commands(var, start, end, step)
-        cmds += ["pacc"]
-        if env is None:
-            with virtual_display() as denv:
-                out = _run_xfoil(cmds, wd, denv, timeout or 60 + 3 * n)
-        else:
-            out = _run_xfoil(cmds, wd, env, timeout or 60 + 3 * n)
-        ppath = os.path.join(wd, "polar.txt")
-        if not os.path.exists(ppath):
-            raise XFoilError("XFoil wrote no polar file. Last output:\n" + out[-2000:])
-        with open(ppath) as f:
-            name, rows = parse_polar_file(f.read())
-    if not rows and "Unrecognized" in out:
-        raise XFoilError("XFoil did not accept the airfoil or a command:\n" + out[-2000:])
+        setup = _load_commands(foil, panels) + _oper_setup(reynolds, mach, ncrit, xtr_top, xtr_bot, iterations)
+        # Run each branch; when XFoil crashes or hangs on a point, keep what it saved,
+        # skip that point and restart the branch just past it.
+        for b_start, b_end, b_step in _branches(start, end, step):
+            a = b_start
+            for attempt in range(6):
+                fname = f"p{len(skipped)}_{attempt}.txt"
+                sweep = [f"{'alfa' if var == 'alpha' else 'cl'} {a:g}"] if a == b_end else [
+                    f"{'aseq' if var == 'alpha' else 'cseq'} {a:g} {b_end:g} {b_step:g}"]
+                out, status = _exec_xfoil(setup + ["pacc", fname, ""] + sweep + ["pacc"], wd, env, budget,
+                                          POINT_TIMEOUT, 0 if var == "alpha" else 1)
+                ppath = os.path.join(wd, fname)
+                if os.path.exists(ppath):
+                    with open(ppath) as f:
+                        nm, rows = parse_polar_file(f.read())
+                    name = name or nm
+                    for r in rows:
+                        found.setdefault(round(r["alpha"], 4), r)
+                if status == "ok":
+                    break
+                hits = _POINT_RE.findall(out)
+                bad = float(hits[-1][0 if var == "alpha" else 1]) if hits else a
+                skipped.append(bad)
+                a = round(bad + b_step, 6)  # resume past the failing point
+                if (b_step > 0 and a > b_end + 1e-9) or (b_step < 0 and a < b_end - 1e-9):
+                    break
+            else:
+                skipped.append(a)
+    rows = [found[k] for k in sorted(found)]
+    if not rows and n > 1 and not skipped:
+        raise XFoilError("XFoil converged no point at all; check the airfoil and the conditions")
     return Polar(
         foil=name or foil.label,
         reynolds=reynolds,
@@ -313,6 +381,7 @@ def run_polar(
         xtr_bot=xtr_bot,
         rows=rows,
         requested=n,
+        skipped=skipped,
     )
 
 
