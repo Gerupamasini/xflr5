@@ -37,10 +37,24 @@ class Foil:
 
     kind: str  # "naca" or "file"
     value: str  # the digits, or an absolute path
+    flap: tuple[float, float] | None = None  # (hinge x/c, deflection deg, + = trailing edge down)
 
     @property
     def label(self) -> str:
-        return f"NACA {self.value}" if self.kind == "naca" else os.path.basename(self.value)
+        base = f"NACA {self.value}" if self.kind == "naca" else os.path.basename(self.value)
+        return base + self.flap_label
+
+    @property
+    def flap_label(self) -> str:
+        if not self.flap:
+            return ""
+        return f" flap {self.flap[1]:+g} deg at x/c {self.flap[0]:g}"
+
+    def with_flap(self, hinge: float, deflection: float) -> "Foil":
+        """The same foil with a plain flap, deflected with XFoil's GDES FLAP (hinge mid-thickness)."""
+        if not 0.0 < hinge < 1.0:
+            raise XFoilError(f"flap hinge must lie between 0 and 1 (x/c), got {hinge:g}")
+        return Foil(self.kind, self.value, (float(hinge), float(deflection)))
 
 
 def parse_foil(spec: str) -> Foil:
@@ -110,6 +124,11 @@ def _lednicer_to_selig(lines: list[str]) -> list[str]:
 
 def _load_commands(foil: Foil, panels: int | None) -> list[str]:
     cmds = [f"naca {foil.value}"] if foil.kind == "naca" else ["load foil.dat"]
+    if foil.flap and foil.flap[1] != 0.0:
+        # GDES > FLAP: hinge x, then 999 to give the hinge y as a fraction of the local thickness
+        # (0.5 = mid-thickness), deflection (+ down); EXEC copies the buffer to the current foil.
+        # The repanelling below then smooths the nodes around the hinge.
+        cmds += ["gdes", "flap", f"{foil.flap[0]:g}", "999", "0.5", f"{foil.flap[1]:g}", "exec", ""]
     if panels:
         # PPAR menu: set the node count, then <return> twice to accept and leave.
         cmds += ["ppar", f"n {int(panels)}", "", ""]
@@ -396,7 +415,7 @@ def run_polar(
     if not rows and n > 1 and not skipped:
         raise XFoilError("XFoil converged no point at all; check the airfoil and the conditions")
     return Polar(
-        foil=name or foil.label,
+        foil=(name + foil.flap_label) if name else foil.label,
         reynolds=reynolds,
         mach=mach,
         ncrit=ncrit,
@@ -589,4 +608,4 @@ def run_geometry(foil: Foil, panels: int | None = None) -> Geometry:
 
     t, xt = grab(r"Max thickness\s*=\s*([-\d.Ee+]+)\s+at x =\s*([-\d.Ee+]+)")
     c, xc = grab(r"Max camber\s*=\s*([-\d.Ee+]+)\s+at x =\s*([-\d.Ee+]+)")
-    return Geometry(name or foil.label, xs, ys, t, xt, c, xc)
+    return Geometry((name + foil.flap_label) if name else foil.label, xs, ys, t, xt, c, xc)

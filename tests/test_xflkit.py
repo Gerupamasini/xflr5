@@ -54,6 +54,12 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(parse_foil("NACA 23012").value, "23012")
         with self.assertRaises(XFoilError):
             parse_foil("no_such_file.dat")
+        f = parse_foil("0012").with_flap(0.7, 5)
+        self.assertEqual(f.flap, (0.7, 5.0))
+        self.assertEqual(f.label, "NACA 0012 flap +5 deg at x/c 0.7")
+        self.assertIsNone(parse_foil("0012").flap)
+        with self.assertRaises(XFoilError):
+            parse_foil("0012").with_flap(1.2, 5)
 
     def test_sweep_from_zero(self):
         self.assertEqual(
@@ -112,6 +118,14 @@ class SolverTests(unittest.TestCase):
         zero = next(r for r in p.rows if r["alpha"] == 0)
         self.assertAlmostEqual(zero["CL"], 0.0, places=3)
         self.assertAlmostEqual(zero["CM"], 0.0, places=3)
+
+    def test_flap_deflection(self):
+        # inviscid, 25% chord flap down 5 deg: thin-airfoil theory gives dCl = 2 pi tau delta = 0.33,
+        # thickness adds a little
+        p = xfoil.run_polar(parse_foil("0012").with_flap(0.75, 5), 0, alpha=(0, 0, 1))
+        self.assertTrue(p.foil.endswith("flap +5 deg at x/c 0.75"), p.foil)
+        self.assertTrue(0.30 < p.rows[0]["CL"] < 0.42, p.rows)
+        self.assertLess(p.rows[0]["CM"], -0.03)
 
     def test_cambered_foil_lift_curve(self):
         p = xfoil.run_polar(parse_foil("2412"), 1e6, alpha=(-4, 8, 1))

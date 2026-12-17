@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import xfoil
-from .vlm import VLM, Plane, tail_volumes
+from .vlm import VLM, Plane, control_names, tail_volumes
 
 G = 9.80665
 RHO_SL = 1.225  # kg/m^3, ISA sea level
@@ -187,10 +187,38 @@ def _crossing(xs, ys):
     return None
 
 
+def _f_dict(d: dict) -> dict:
+    return {k: _f(v) for k, v in d.items()}
+
+
+def _dynamic_derivatives(vlm: VLM, alpha: float, rp, rm, db: float) -> dict:
+    """Sideslip, rate and pitch-rate derivatives per radian in stability axes (inviscid).
+
+    Rates are non-dimensional: p b/2V, q c/2V, r b/2V. Roll and yaw moments and rates are about
+    the stability axes, the ones for lateral control and handling qualities.
+    """
+    h = 0.02
+    pp, pm = vlm.solve(alpha, p=h, stability_axes=True), vlm.solve(alpha, p=-h, stability_axes=True)
+    rr, rl = vlm.solve(alpha, r=h, stability_axes=True), vlm.solve(alpha, r=-h, stability_axes=True)
+    qp, qm = vlm.solve(alpha, q=h), vlm.solve(alpha, q=-h)
+    return {
+        "Cl_beta": (rp.Cl_roll_s - rm.Cl_roll_s) / db, "Cn_beta": (rp.Cn_s - rm.Cn_s) / db,
+        "Cl_p": (pp.Cl_roll_s - pm.Cl_roll_s) / (2 * h), "Cn_p": (pp.Cn_s - pm.Cn_s) / (2 * h),
+        "CY_p": (pp.CY - pm.CY) / (2 * h),
+        "Cl_r": (rr.Cl_roll_s - rl.Cl_roll_s) / (2 * h), "Cn_r": (rr.Cn_s - rl.Cn_s) / (2 * h),
+        "CY_r": (rr.CY - rl.CY) / (2 * h),
+        "CL_q": (qp.CL - qm.CL) / (2 * h), "Cm_q": (qp.Cm - qm.Cm) / (2 * h),
+    }
+
+
 def analyze(plane: Plane, alphas, cond: Conditions, ny: int = 20, ref_point=None,
-            span_alpha: float | None = None, log=None) -> dict:
-    """Sweep alpha and return a JSON-ready result: rows, stability, summary and spanwise data."""
-    vlm = VLM(plane, ny=ny, ref_point=ref_point)
+            span_alpha: float | None = None, log=None, deflections: dict | None = None) -> dict:
+    """Sweep alpha and return a JSON-ready result: rows, stability, summary and spanwise data.
+
+    deflections: {control name: deg} applied throughout (e.g. an elevator setting to trim).
+    """
+    deflections = dict(deflections or {})
+    vlm = VLM(plane, ny=ny, ref_point=ref_point, deflections=deflections)
     lat = vlm.lat
     S, b, c = plane.S, plane.b, plane.c
     AR = b * b / S
@@ -294,6 +322,20 @@ def analyze(plane: Plane, alphas, cond: Conditions, ny: int = 20, ref_point=None
         db = math.radians(4.0)
         stab.update(lateral_alpha=a_lat, CY_beta_per_rad=(rp.CY - rm.CY) / db,
                     Cl_beta_per_rad=(rp.Cl_roll - rm.Cl_roll) / db, Cn_beta_per_rad=(rp.Cn - rm.Cn) / db)
+        stab["stability_axes"] = _f_dict(_dynamic_derivatives(vlm, a_lat, rp, rm, db))
+        ctl = {}
+        for name in control_names(plane):
+            d0 = deflections.get(name, 0.0)
+            hi = vlm.deflected({**deflections, name: d0 + 2.0}).solve(a_lat)
+            lo = vlm.deflected({**deflections, name: d0 - 2.0}).solve(a_lat)
+            dd = math.radians(4.0)
+            ctl[name] = _f_dict({"CL_delta": (hi.CL - lo.CL) / dd, "Cm_delta": (hi.Cm - lo.Cm) / dd,
+                                 "CY_delta": (hi.CY - lo.CY) / dd, "Cl_delta": (hi.Cl_roll_s - lo.Cl_roll_s) / dd,
+                                 "Cn_delta": (hi.Cn_s - lo.Cn_s) / dd})
+        if ctl:
+            stab["controls"] = ctl
+        if deflections:
+            stab["deflections_deg"] = deflections
 
     # summary
     summ = {}

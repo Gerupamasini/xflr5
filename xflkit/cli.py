@@ -30,6 +30,12 @@ def _add_flow_args(p: argparse.ArgumentParser, multi_re: bool) -> None:
                    help="forced transition x/c on top and bottom (default 1 1 = free transition)")
     p.add_argument("--panels", type=int, default=None, help="repanel with this many nodes (default: XFoil's 160)")
     p.add_argument("--iter", type=int, default=100, help="max viscous iterations per point (default 100)")
+    _add_flap_arg(p)
+
+
+def _add_flap_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--flap", type=float, nargs=2, metavar=("HINGE", "DEG"),
+                   help="deflect a plain flap: hinge x/c and angle in degrees (+ = trailing edge down)")
 
 
 def _fmt(v) -> str:
@@ -78,8 +84,15 @@ def _emit(text: str, path: str | None) -> None:
         sys.stdout.write(text)
 
 
-def cmd_polar(a) -> int:
+def _foil_arg(a):
     foil = parse_foil(a.foil)
+    if getattr(a, "flap", None):
+        foil = foil.with_flap(*a.flap)
+    return foil
+
+
+def cmd_polar(a) -> int:
+    foil = _foil_arg(a)
     reynolds = [v for tok in a.re for v in _floats(tok)]
     alpha = tuple(a.alpha) if a.cl is None else None
     cl = tuple(a.cl) if a.cl is not None else None
@@ -105,7 +118,7 @@ def cmd_polar(a) -> int:
 
 
 def cmd_cp(a) -> int:
-    foil = parse_foil(a.foil)
+    foil = _foil_arg(a)
     res = xfoil.run_cp(foil, a.alpha, a.re, mach=a.mach, ncrit=a.ncrit, xtr_top=a.xtr[0], xtr_bot=a.xtr[1],
                        panels=a.panels, iterations=a.iter)
     if a.format == "json":
@@ -133,7 +146,7 @@ def cmd_cp(a) -> int:
 
 
 def cmd_foil(a) -> int:
-    geo = xfoil.run_geometry(parse_foil(a.foil), a.panels)
+    geo = xfoil.run_geometry(_foil_arg(a), a.panels)
     if a.format == "dat":
         _emit(geo.to_dat(), a.output)
     elif a.format == "json":
@@ -230,6 +243,17 @@ def _plane_table(r: dict) -> str:
         out.write(f"# lateral (alpha = {st['lateral_alpha']:.2f} deg): CY_beta = {st['CY_beta_per_rad']:.4f}, "
                   f"Cl_beta = {st['Cl_beta_per_rad']:.4f}, Cn_beta = {st['Cn_beta_per_rad']:.4f} /rad "
                   "(stable: Cl_beta < 0, Cn_beta > 0)\n")
+    sa = st.get("stability_axes")
+    if sa:
+        out.write(f"# rates (stability axes, per rad of pb/2V, qc/2V, rb/2V): Cl_p = {sa['Cl_p']:.4f}, "
+                  f"Cn_p = {sa['Cn_p']:.4f}, Cl_r = {sa['Cl_r']:.4f}, Cn_r = {sa['Cn_r']:.4f}, Cm_q = {sa['Cm_q']:.3f}; "
+                  f"Cl_beta = {sa['Cl_beta']:.4f}, Cn_beta = {sa['Cn_beta']:.4f}\n")
+    if st.get("deflections_deg"):
+        out.write("# deflections: " + ", ".join(f"{k} = {v:g} deg" for k, v in st["deflections_deg"].items()) + "\n")
+    for name, d in (st.get("controls") or {}).items():
+        out.write(f"# control '{name}' (per rad; positive = TE down, fin TE right; Cl, Cn in stability axes): CL_d = {d['CL_delta']:.4f}, "
+                  f"Cm_d = {d['Cm_delta']:.4f}, CY_d = {d['CY_delta']:.4f}, Cl_d = {d['Cl_delta']:.4f}, "
+                  f"Cn_d = {d['Cn_delta']:.4f}\n")
     for t in rf.get("tails", []):
         sym = "Vv" if t["kind"] == "vertical" else "Vh"
         out.write(f"# tail '{t['surface']}': S = {t['area']:.4g} m2, arm = {t['arm']:.4g} m, {sym} = {t['volume']:.3f}\n")
@@ -254,8 +278,14 @@ def _run_3d(a, plane) -> int:
     start, end, step = a.alpha
     n = int(math.floor(abs(end - start) / abs(step) + 1e-9)) + 1
     alphas = [start + i * abs(step) * (1 if end >= start else -1) for i in range(n)]
+    deflections = {}
+    for item in a.deflect or []:
+        name, sep, deg = item.partition("=")
+        if not sep:
+            raise ValueError(f"--deflect expects NAME=DEG, got '{item}'")
+        deflections[name.strip()] = float(deg)
     res = analyze(plane, alphas, cond, ny=a.ny, span_alpha=a.span_alpha,
-                  log=lambda m: print(m, file=sys.stderr))
+                  log=lambda m: print(m, file=sys.stderr), deflections=deflections)
     if a.format == "json":
         _emit(json.dumps(res, indent=1) + "\n", a.output)
     else:
@@ -306,6 +336,9 @@ def _add_3d_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--inviscid", action="store_true", help="skip viscous drag (no XFoil runs)")
     p.add_argument("--ny", type=int, default=20, help="spanwise panels per half surface when sections set none (default 20)")
     p.add_argument("--span-alpha", type=float, help="alpha for the spanwise output (default: trim, else best L/D)")
+    p.add_argument("--deflect", action="append", metavar="NAME=DEG",
+                   help="deflect a control defined in the plane file (repeatable; positive = trailing edge down, "
+                        "fin trailing edge right; ailerons: right trailing edge down)")
     p.add_argument("--format", choices=["table", "json"], default="table")
     p.add_argument("-o", "--output")
     p.add_argument("--plot", metavar="PNG", help="save polar plots (CL, drag polar, L/D, Cm, power, sink)")
@@ -344,6 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("foil", help="airfoil geometry: thickness, camber, coordinates")
     p.add_argument("foil")
     p.add_argument("--panels", type=int, default=None)
+    _add_flap_arg(p)
     p.add_argument("--format", choices=["table", "json", "dat"], default="table")
     p.add_argument("-o", "--output")
     p.set_defaults(func=cmd_foil)

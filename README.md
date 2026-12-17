@@ -20,6 +20,7 @@ Claude（Claude Code）がこのリポジトリを開くと、翼型や主翼・
 
 3D 解析で得られるもの：CL・誘導抗力 CDi・粘性抗力 CDv・揚抗比・Cm・スパン効率 e、
 中立点・静安定余裕・トリム迎角、横すべりの静安定微係数（CY_β・Cl_β・Cn_β）、
+回転の微係数（Cl_p・Cn_p・Cl_r・Cn_r・Cm_q）、舵面（エルロン・昇降舵・ラダー）の舵効き、
 尾翼容積（水平 Vh・垂直 Vv）、（質量を与えた場合）飛行速度・必要パワー・沈下率、
 翼幅方向の揚力分布と局所失速の判定。
 
@@ -60,8 +61,8 @@ python3 -m xflkit plane examples/glider.json --mass 0.9 --cg 0.085 --alpha -2 12
 ```
 
 主なオプション：
-- 2D: `--mach`、`--ncrit`（既定 9）、`--xtr 上面 下面`（強制遷移位置）、`--panels`
-- 3D: `--speed`（速度固定）または `--mass`（揚力固定）、`--cg X [Z]`、`--rho`、`--nu`、`--ny`、`--span-alpha`、`--inviscid`
+- 2D: `--mach`、`--ncrit`（既定 9）、`--xtr 上面 下面`（強制遷移位置）、`--panels`、`--flap ヒンジ位置 舵角`（単純フラップ）
+- 3D: `--speed`（速度固定）または `--mass`（揚力固定）、`--cg X [Z]`、`--rho`、`--nu`、`--ny`、`--span-alpha`、`--inviscid`、`--deflect 舵面名=舵角`（機体ファイルの `controls` で定義した舵面）
 - 共通: `--format table|json`（2D は csv も可）、`-o ファイル`
 
 Claude に頼む場合は、たとえば次のように話しかけるだけで構いません。

@@ -111,6 +111,67 @@ class InviscidBenchmarks(unittest.TestCase):
         self.assertLess(rp.CY - rm.CY, 0)  # CY_beta < 0
         self.assertLess(rp.Cl_roll - rm.Cl_roll, 0)  # dihedral: Cl_beta < 0
 
+    def test_flap_effectiveness(self):
+        # full-span plain flap on a high-AR flat wing: dCL/d(delta) over dCL/d(alpha) is the
+        # thin-airfoil flap effectiveness tau = 1 - (theta_h - sin theta_h) / pi (0.609 for 25% chord)
+        p = simple_wing(30.0, 1.0, nx=12, ny=30)
+        p.surfaces[0].controls = [vlm.Control("flap", 0.0, 15.0, 0.75)]
+        v = VLM(p)
+        cla = (v.solve(2.0).CL - v.solve(-2.0).CL) / math.radians(4.0)
+        up, down = v.deflected({"flap": 2.0}), v.deflected({"flap": -2.0})
+        cld = (up.solve(0.0).CL - down.solve(0.0).CL) / math.radians(4.0)
+        th = math.acos(1 - 2 * 0.75)
+        self.assertAlmostEqual(cld / cla, 1 - (th - math.sin(th)) / math.pi, delta=0.03)
+        self.assertAlmostEqual(v.solve(3.0).CL, v.deflected({}).solve(3.0).CL, places=12)
+
+    def test_roll_rate_matches_antisymmetric_twist(self):
+        # a wing rolling at p b/2V sees the same local incidence as a still wing whose halves are
+        # twisted linearly to +-(p b/2V) at the tips; the left half is built with dihedral 180,
+        # which turns it upside down, so its nose-down twist is also written as positive
+        b, c, ph = 2.0, 0.25, 0.02
+
+        def half(name, dih, tw):
+            return Surface(name, [Section(0.0, c, 0.0, dih, 0.0, "flat", 24), Section(b / 2, c, 0.0, 0.0, tw, "flat")],
+                           mirror=False, nx=6)
+
+        ref = dict(ref_area=b * c, ref_span=b, ref_chord=c)
+        rolling = VLM(Plane("r", [half("right", 0.0, 0.0), half("left", 180.0, 0.0)], **ref), ref_point=[c / 4, 0, 0])
+        twisted = VLM(Plane("t", [half("right", 0.0, math.degrees(ph)), half("left", 180.0, math.degrees(ph))], **ref),
+                      ref_point=[c / 4, 0, 0])
+        a, t = rolling.solve(0.0, p=ph), twisted.solve(0.0)
+        self.assertLess(a.Cl_roll, 0)  # roll damping
+        self.assertAlmostEqual(a.Cl_roll, t.Cl_roll, delta=0.03 * abs(t.Cl_roll))
+        self.assertAlmostEqual(a.CL, 0.0, places=8)
+
+    def test_controls_and_rates_on_glider(self):
+        p = vlm.load_plane(os.path.join(ROOT, "examples", "glider.json"))
+        v = VLM(p)
+        r0 = v.solve(4.0)
+        ra = v.deflected({"aileron": 5.0}).solve(4.0)  # right trailing edge down
+        self.assertAlmostEqual(ra.CL, r0.CL, delta=1e-3)  # antisymmetric
+        self.assertLess(ra.Cl_roll_s, -0.01)  # rolls left
+        self.assertGreater(ra.Cn_s, 0)  # adverse yaw, in stability axes
+        re_ = v.deflected({"elevator": 5.0}).solve(4.0)  # trailing edge down
+        self.assertGreater(re_.CL, r0.CL)
+        self.assertLess(re_.Cm, r0.Cm - 0.05)  # nose down
+        rr = v.deflected({"rudder": 5.0}).solve(4.0)  # trailing edge right
+        self.assertGreater(rr.Cn_s, 0.002)  # nose right
+        self.assertLess(rr.CY, 0)
+        h = 0.02
+        clp = (v.solve(4.0, p=h, stability_axes=True).Cl_roll_s - v.solve(4.0, p=-h, stability_axes=True).Cl_roll_s) / (2 * h)
+        cnr = (v.solve(4.0, r=h, stability_axes=True).Cn_s - v.solve(4.0, r=-h, stability_axes=True).Cn_s) / (2 * h)
+        clr = (v.solve(4.0, r=h, stability_axes=True).Cl_roll_s - v.solve(4.0, r=-h, stability_axes=True).Cl_roll_s) / (2 * h)
+        cmq = (v.solve(4.0, q=h).Cm - v.solve(4.0, q=-h).Cm) / (2 * h)
+        self.assertTrue(-0.8 < clp < -0.3, clp)
+        self.assertLess(cnr, 0)
+        self.assertGreater(clr, 0)  # the advancing wing lifts more
+        self.assertLess(cmq, -5)
+        with self.assertRaises(ValueError):
+            v.deflected({"flap": 3.0})
+        back = vlm.plane_from_dict(vlm.plane_to_dict(p))
+        self.assertEqual([c.__dict__ for s in back.surfaces for c in s.controls],
+                         [c.__dict__ for s in p.surfaces for c in s.controls])
+
     def test_tail_volumes(self):
         p = vlm.load_plane(os.path.join(ROOT, "examples", "glider.json"))
         t = {x["surface"]: x for x in vlm.tail_volumes(p)}
@@ -135,6 +196,7 @@ class InviscidBenchmarks(unittest.TestCase):
         self.assertEqual([s.name for s in p.surfaces], ["wing", "elevator", "fin"])
         self.assertAlmostEqual(p.S, 0.38, places=6)
         self.assertEqual(p.mass, 0.9)
+        self.assertEqual([c.name for s in p.surfaces for c in s.controls], ["aileron", "elevator", "rudder"])
 
 
 class PolarMeshTests(unittest.TestCase):

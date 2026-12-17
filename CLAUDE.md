@@ -6,7 +6,8 @@ This repository lets Claude run xflr5-style analyses without the xflr5 GUI.
   ported from (stdlib only). XFoil runs under a private Xvfb display because it will not start
   without X11.
 - `xflkit/vlm.py` — vortex lattice method for wings and planes (numpy), xflr5-style geometry
-  (sections with y, chord, offset, dihedral, twist, foil; mirrored surfaces; fin = mirror false).
+  (sections with y, chord, offset, dihedral, twist, foil; mirrored surfaces; fin = mirror false;
+  hinged `controls`; sideslip and body rates).
 - `xflkit/wing.py` — 3D analysis: VLM lift/induced drag + viscous drag interpolated from XFoil
   polars at each strip's (Cl, Re); fixed speed or fixed lift (mass); stability and trim.
   XFoil polars are cached in `~/.cache/xflkit/polars`.

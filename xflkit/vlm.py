@@ -39,6 +39,22 @@ class Section:
 
 
 @dataclass
+class Control:
+    """A hinged trailing-edge surface (aileron, elevator, rudder, flap).
+
+    Positive deflection moves the trailing edge toward the surface's lower side: down on a wing
+    or tailplane, and to the right (+y) on a fin with dihedral 90, whose upper side faces left.
+    On a mirrored surface the mirror half deflects the same way when symmetric (elevator, flap)
+    and the opposite way when not (aileron: positive = right trailing edge down).
+    """
+    name: str
+    y0: float  # span position (unrolled, from the surface root, like Section.y) of the inner end, m
+    y1: float  # outer end, m
+    hinge: float = 0.75  # hinge line as a fraction of the local chord
+    symmetric: bool = True
+
+
+@dataclass
 class Surface:
     name: str
     sections: list[Section]
@@ -46,6 +62,7 @@ class Surface:
     tilt: float = 0.0  # deg, nose-up, about the root leading edge
     mirror: bool = True
     nx: int = 8  # chordwise panels
+    controls: list[Control] = field(default_factory=list)
 
     @property
     def span(self) -> float:
@@ -167,6 +184,13 @@ def plane_from_dict(d: dict, base_dir: str = ".") -> Plane:
         if any(s.chord <= 0 for s in secs):
             raise ValueError(f"surface '{name}': chords must be positive")
         pos = tuple(float(v) for v in sd.get("position", (0, 0, 0)))
+        controls = []
+        for cd in sd.get("controls") or []:
+            ctl = Control(name=str(cd["name"]), y0=_num(cd, "y0", required=True), y1=_num(cd, "y1", required=True),
+                          hinge=_num(cd, "hinge", 0.75), symmetric=bool(cd.get("symmetric", True)))
+            if not (ctl.y1 > ctl.y0 and 0.0 < ctl.hinge < 1.0):
+                raise ValueError(f"surface '{name}', control '{ctl.name}': need y1 > y0 and 0 < hinge < 1")
+            controls.append(ctl)
         surfaces.append(
             Surface(
                 name=name,
@@ -175,6 +199,7 @@ def plane_from_dict(d: dict, base_dir: str = ".") -> Plane:
                 tilt=float(sd.get("tilt", 0.0)),
                 mirror=bool(sd.get("mirror", True)),
                 nx=int(sd.get("nx", 8)),
+                controls=controls,
             )
         )
     if not surfaces:
@@ -222,6 +247,8 @@ def plane_to_dict(p: Plane) -> dict:
                 ],
             }
         )
+        if s.controls:
+            out["surfaces"][-1]["controls"] = [dict(c.__dict__) for c in s.controls]
     return out
 
 
@@ -341,6 +368,12 @@ class Lattice:
     strip_pb: np.ndarray | None = None  # quarter-chord point of the strip's B edge (M,3)
     # corners for drawing: per strip the LE and TE points of edges A and B (M,4,3)
     strip_outline: np.ndarray | None = None
+    # for control surfaces: unit chordwise tangent of each panel (aft, normal to it), the chord
+    # fractions it spans, and per strip its span interval along its surface and its side
+    tangent: np.ndarray | None = None  # (N,3)
+    panel_xc: np.ndarray | None = None  # (N,2) chord fractions of the panel's leading and trailing edges
+    strip_s: np.ndarray | None = None  # (M,2) unrolled span interval from the surface root
+    strip_side: np.ndarray | None = None  # (M,) +1 for the defined half, -1 for the mirror image
 
     @property
     def n(self) -> int:
@@ -431,27 +464,27 @@ def _surface_edges(surf: Surface, plane: Plane, default_ny: int):
             for f, w in ((foils[k], 1.0 - t), (foils[k + 1], t)):
                 if w > 0:
                     blend[f] = blend.get(f, 0.0) + w
-            edges.append((pts, chord, blend))
+            edges.append((pts, chord, blend, s0.y + t * (s1.y - s0.y)))
     # surface tilt about the root leading edge, then translation
     root = le[0].copy()
     pos = np.asarray(surf.position, float)
-    return [(_rot_y(pts, surf.tilt, root) + pos, chord, blend) for pts, chord, blend in edges]
+    return [(_rot_y(pts, surf.tilt, root) + pos, chord, blend, sp) for pts, chord, blend, sp in edges]
 
 
 def build_lattice(plane: Plane, ny: int = 20) -> Lattice:
     """Panel the plane. ny is the default number of spanwise panels per half surface."""
-    A, B, CP, NRM, STRIP = [], [], [], [], []
+    A, B, CP, NRM, STRIP, TAN, XC = [], [], [], [], [], [], []
     s_surf, s_y, s_z, s_x, s_c, s_w, s_dir, s_foils, s_out = [], [], [], [], [], [], [], [], []
-    s_pa, s_pb = [], []
+    s_pa, s_pb, s_s, s_side = [], [], [], []
     for si, surf in enumerate(plane.surfaces):
         edges = _surface_edges(surf, plane, ny)
         halves = [edges]
         if surf.mirror:
             mirrored = []
-            for pts, chord, blend in edges:
+            for pts, chord, blend, sp in edges:
                 q = pts.copy()
                 q[:, 1] *= -1
-                mirrored.append((q, chord, blend))
+                mirrored.append((q, chord, blend, sp))
             halves.append(mirrored)
         for h, half in enumerate(halves):
             for e in range(0, len(half) - 2, 2):
@@ -460,6 +493,7 @@ def build_lattice(plane: Plane, ny: int = 20) -> Lattice:
                 ea, em, eb = (half[e], half[e + 1], half[e + 2]) if h == 0 else (half[e + 2], half[e + 1], half[e])
                 pa, pm, pb = ea[0], em[0], eb[0]
                 m_idx = len(s_y)
+                xi = np.linspace(0.0, 1.0, surf.nx + 1)
                 for m in range(surf.nx):
                     a0, a1, b0, b1 = pa[m], pa[m + 1], pb[m], pb[m + 1]
                     qa = a0 + 0.25 * (a1 - a0)
@@ -467,8 +501,11 @@ def build_lattice(plane: Plane, ny: int = 20) -> Lattice:
                     A.append(qa)
                     B.append(qb)
                     CP.append(pm[m] + 0.75 * (pm[m + 1] - pm[m]))
-                    nrm = np.cross(pm[m + 1] - pm[m], qb - qa)
+                    chord_vec = pm[m + 1] - pm[m]
+                    nrm = np.cross(chord_vec, qb - qa)
                     NRM.append(nrm / np.linalg.norm(nrm))
+                    TAN.append(chord_vec / np.linalg.norm(chord_vec))  # normal to nrm by construction
+                    XC.append((xi[m], xi[m + 1]))
                     STRIP.append(m_idx)
                 span_vec = pb[0] - pa[0]
                 span_vec[0] = 0.0
@@ -485,6 +522,8 @@ def build_lattice(plane: Plane, ny: int = 20) -> Lattice:
                 s_pa.append(pa[0] + 0.25 * (pa[-1] - pa[0]))
                 s_pb.append(pb[0] + 0.25 * (pb[-1] - pb[0]))
                 s_out.append(np.array([pa[0], pa[-1], pb[-1], pb[0]]))
+                s_s.append((min(ea[3], eb[3]), max(ea[3], eb[3])))
+                s_side.append(1 if h == 0 else -1)
     return Lattice(
         A=np.array(A),
         B=np.array(B),
@@ -502,7 +541,46 @@ def build_lattice(plane: Plane, ny: int = 20) -> Lattice:
         strip_outline=np.array(s_out),
         strip_pa=np.array(s_pa),
         strip_pb=np.array(s_pb),
+        tangent=np.array(TAN),
+        panel_xc=np.array(XC),
+        strip_s=np.array(s_s),
+        strip_side=np.array(s_side),
     )
+
+
+def control_weights(plane: Plane, lat: Lattice) -> dict[str, np.ndarray]:
+    """Per control name, the signed fraction of each panel that lies on the hinged part (N,).
+
+    The fraction is the chordwise share of the panel aft of the hinge times the spanwise share
+    of its strip inside [y0, y1]; the sign is -1 on the mirror half of an antisymmetric control.
+    Put the hinge on a panel boundary (hinge = k / nx) and section breaks at y0, y1 for the
+    cleanest result.
+    """
+    out: dict[str, np.ndarray] = {}
+    for si, surf in enumerate(plane.surfaces):
+        for ctl in surf.controls:
+            w = out.setdefault(ctl.name, np.zeros(lat.n))
+            strips = np.nonzero(lat.strip_surface == si)[0]
+            for k in strips:
+                s0, s1 = lat.strip_s[k]
+                span = max(0.0, min(s1, ctl.y1) - max(s0, ctl.y0)) / max(s1 - s0, 1e-12)
+                if span <= 0:
+                    continue
+                sign = 1.0 if (ctl.symmetric or lat.strip_side[k] > 0) else -1.0
+                pan = np.nonzero(lat.strip_of == k)[0]
+                x0, x1 = lat.panel_xc[pan, 0], lat.panel_xc[pan, 1]
+                chordwise = np.clip((x1 - np.maximum(x0, ctl.hinge)) / (x1 - x0), 0.0, 1.0)
+                w[pan] += sign * span * chordwise
+    return out
+
+
+def control_names(plane: Plane) -> list[str]:
+    names: list[str] = []
+    for s in plane.surfaces:
+        for c in s.controls:
+            if c.name not in names:
+                names.append(c.name)
+    return names
 
 
 # --------------------------------------------------------------------------- Biot-Savart
@@ -550,32 +628,73 @@ class VLMResult:
     strip_gamma: np.ndarray  # strip circulation for V = 1 (M,)
     strip_ai: np.ndarray  # induced angle at each strip from the Trefftz plane, deg (M,)
     beta: float = 0.0  # sideslip, deg (wind from the right positive)
-    Cl_roll: float = 0.0  # rolling moment / (q S b), right wing down positive
-    Cn: float = 0.0  # yawing moment / (q S b), nose right positive
+    Cl_roll: float = 0.0  # rolling moment / (q S b), right wing down positive (body axes)
+    Cn: float = 0.0  # yawing moment / (q S b), nose right positive (body axes)
+    # the same in stability axes (x along the free stream projected on the plane of symmetry),
+    # the axes for lateral control and handling: body-axis yaw mixes in roll times sin(alpha)
+    Cl_roll_s: float = 0.0
+    Cn_s: float = 0.0
 
 
 class VLM:
-    """Solve the lattice once (LU of the influence matrix) and evaluate any angle of attack."""
+    """Solve the lattice once (LU of the influence matrix) and evaluate any angle of attack.
 
-    def __init__(self, plane: Plane, ny: int = 20, ref_point=None):
+    deflections: {control name: deg} for the controls defined on the plane's surfaces. As in AVL,
+    a deflection tilts the panel normals of the hinged part (the geometry and wake stay put),
+    which is accurate for the small angles of trim and control derivatives.
+    """
+
+    def __init__(self, plane: Plane, ny: int = 20, ref_point=None, deflections: dict | None = None):
         self.plane = plane
+        self.ny = ny
         self.lat = build_lattice(plane, ny)
         self.ref = np.asarray(ref_point if ref_point is not None else plane.default_ref_point(), float)
         lat = self.lat
         size = max(plane.b, plane.c, 1e-6)
         self.far = 1.0e3 * size
         self.rc2 = (1.0e-4 * size) ** 2
-        aic3 = horseshoe_velocity(lat.cp, lat, self.far, self.rc2)
-        self.aic = np.einsum("mnk,mk->mn", aic3, lat.normal)
+        self.aic3 = horseshoe_velocity(lat.cp, lat, self.far, self.rc2)
         # unit-strength induced velocities at the bound-vortex midpoints, for the forces
         mid = 0.5 * (lat.A + lat.B)
         self.w_mid = horseshoe_velocity(mid, lat, self.far, self.rc2)
         self.mid = mid
         self.l_vec = lat.B - lat.A
-        # base solutions for V along x, y and z; any alpha and sideslip is a combination
-        rhs = -lat.normal
-        self.g_x, self.g_y, self.g_z = np.linalg.solve(self.aic, rhs).T
+        self.base_normal = lat.normal.copy()
+        self.weights = control_weights(plane, lat)
         self._trefftz_setup()
+        self._factor(deflections or {})
+        if not self.weights:
+            self.aic3 = None  # no controls: the normals never change, so free the (N,N,3) tensor
+
+    def _factor(self, deflections: dict):
+        unknown = sorted(set(deflections) - set(self.weights))
+        if unknown:
+            raise ValueError(f"unknown control(s) {unknown}; the plane defines {sorted(self.weights) or 'none'}")
+        lat = self.lat
+        ang = np.zeros(lat.n)
+        for name, deg in deflections.items():
+            ang += self.weights[name] * math.radians(float(deg))
+        self.deflections = {k: float(v) for k, v in deflections.items()}
+        if self.aic3 is not None:
+            lat.normal = np.cos(ang)[:, None] * self.base_normal + np.sin(ang)[:, None] * lat.tangent
+            self.aic = np.einsum("mnk,mk->mn", self.aic3, lat.normal)
+        # base solutions for a unit free stream along x, y and z, and for unit rotation rates
+        # about x, y and z through the reference point: any alpha, sideslip and rate combines them
+        rcp = lat.cp - self.ref[None, :]
+        rhs = np.concatenate([-lat.normal] + [np.einsum("mk,mk->m", np.cross(e, rcp), lat.normal)[:, None]
+                                              for e in np.eye(3)], axis=1)
+        sol = np.linalg.solve(self.aic, rhs).T
+        self.g_x, self.g_y, self.g_z = sol[:3]
+        self.g_wx, self.g_wy, self.g_wz = sol[3:]
+
+    def deflected(self, deflections: dict) -> "VLM":
+        """A copy of this solver with other control deflections (reuses the influence tensors)."""
+        import copy
+
+        other = copy.copy(self)
+        other.lat = copy.copy(self.lat)
+        other._factor(deflections)
+        return other
 
     def _trefftz_setup(self):
         """Trefftz plane: one pair of trailing vortices per strip, at its quarter-chord edge points.
@@ -602,45 +721,61 @@ class VLM:
         self.strip_matrix = np.zeros((M, lat.n))
         self.strip_matrix[lat.strip_of, np.arange(lat.n)] = 1.0
 
-    def solve(self, alpha_deg: float, beta_deg: float = 0.0) -> VLMResult:
-        """Solve at angle of attack alpha and sideslip beta (deg).
+    def solve(self, alpha_deg: float, beta_deg: float = 0.0, p: float = 0.0, q: float = 0.0,
+              r: float = 0.0, stability_axes: bool = False) -> VLMResult:
+        """Solve at angle of attack alpha and sideslip beta (deg), with optional body rates.
 
         Axes: x downstream, y to the right wing, z up. Positive beta is wind from the right,
         so the free stream has a -y component. The trailing legs stay along +x, which is the
         usual small-sideslip approximation. Rolling and yawing moments are returned in the
         conventional body-axis sense (right wing down, nose right), about the reference point.
+        p, q, r are the non-dimensional roll, pitch and yaw rates p b/2V, q c/2V, r b/2V in the
+        conventional sense (right wing down, nose up, nose right), about the reference point;
+        with stability_axes, p and r are about the stability axes instead of the body axes.
         """
         lat = self.lat
         a, bta = math.radians(alpha_deg), math.radians(beta_deg)
+        if stability_axes:
+            p, r = p * math.cos(a) - r * math.sin(a), p * math.sin(a) + r * math.cos(a)
         vinf = np.array([math.cos(a) * math.cos(bta), -math.sin(bta), math.sin(a) * math.cos(bta)])
         gamma = self.g_x * vinf[0] + self.g_y * vinf[1] + self.g_z * vinf[2]
-        # Kutta-Joukowski on bound segments with local velocity (rho = 1, V = 1)
+        b_ref, c_ref = self.plane.b, self.plane.c
+        # angular velocity in these axes (x aft, z up) for V = 1
+        omega = np.array([-2.0 * p / b_ref, 2.0 * q / c_ref, -2.0 * r / b_ref])
+        if omega.any():
+            gamma = gamma + self.g_wx * omega[0] + self.g_wy * omega[1] + self.g_wz * omega[2]
+        # Kutta-Joukowski on bound segments with local velocity (rho = 1, V = 1); a rotating
+        # plane sees the extra relative wind -omega x r
         vloc = vinf[None, :] + np.einsum("mnk,n->mk", self.w_mid, gamma)
+        if omega.any():
+            vloc = vloc - np.cross(omega[None, :], self.mid - self.ref[None, :])
         F = gamma[:, None] * np.cross(vloc, self.l_vec)
         lift_dir = np.array([-math.sin(a), 0.0, math.cos(a)])
-        q, S, c = 0.5, self.plane.S, self.plane.c
+        qd, S, c = 0.5, self.plane.S, self.plane.c
         Ftot = F.sum(axis=0)
-        CL = float(Ftot @ lift_dir) / (q * S)
-        CY = float(Ftot[1]) / (q * S)
+        CL = float(Ftot @ lift_dir) / (qd * S)
+        CY = float(Ftot[1]) / (qd * S)
         mom = np.cross(self.mid - self.ref[None, :], F).sum(axis=0)
-        Cm = float(mom[1]) / (q * S * c)
+        Cm = float(mom[1]) / (qd * S * c)
         # x is aft and z up here, so the conventional roll (about x forward) and yaw (about z down)
         # moments are the negatives of the components in these axes
         b = self.plane.b
-        Cl_roll = -float(mom[0]) / (q * S * b)
-        Cn = -float(mom[2]) / (q * S * b)
+        Cl_roll = -float(mom[0]) / (qd * S * b)
+        Cn = -float(mom[2]) / (qd * S * b)
+        Cl_s = Cl_roll * math.cos(a) + Cn * math.sin(a)
+        Cn_s = Cn * math.cos(a) - Cl_roll * math.sin(a)
         # Trefftz-plane induced drag
         strip_gamma = self.strip_matrix @ gamma
         vt = np.einsum("mnk,n->mk", self.tz, strip_gamma)  # induced velocity at strip centres
         vn = np.einsum("mk,mk->m", vt, self.tz_n)  # positive = upwash
         Di = -0.5 * float(np.sum(strip_gamma * vn * lat.strip_width))
-        CDi = Di / (q * S)
+        CDi = Di / (qd * S)
         # local lift coefficient of each strip
         Fs = self.strip_matrix @ F
         ldir = np.cross(vinf[None, :], lat.strip_dir)
         ldir /= np.linalg.norm(ldir, axis=1)[:, None]
-        strip_cl = np.einsum("mk,mk->m", Fs, ldir) / (q * lat.strip_chord * lat.strip_width)
+        strip_cl = np.einsum("mk,mk->m", Fs, ldir) / (qd * lat.strip_chord * lat.strip_width)
         # Trefftz downwash is twice the downwash at the lifting line
         strip_ai = np.degrees(np.arctan(0.5 * vn))
         return VLMResult(alpha_deg, CL, CDi, Cm, CY, gamma, strip_cl, strip_gamma, strip_ai,
-                         beta_deg, Cl_roll, Cn)
+                         beta_deg, Cl_roll, Cn, Cl_s, Cn_s)

@@ -23,6 +23,9 @@ python3 -m xflkit polar naca4412 --re 3e5 --cl 0.2 1.2 0.1
 # Pressure distribution at one angle
 python3 -m xflkit cp naca2412 --re 5e5 --alpha 6 --plot out/cp.png
 
+# Plain flap (control surface): hinge x/c and deflection, + = trailing edge down
+python3 -m xflkit polar naca0005 --re 4e4 --alpha -4 4 1 --flap 0.7 5
+
 # Geometry: thickness/camber, or export coordinates
 python3 -m xflkit foil naca23012
 python3 -m xflkit foil my_foil.dat --format dat -o out/repaneled.dat
@@ -34,6 +37,11 @@ file is in the repo, ask them for the coordinates file, or fetch it from a sourc
 never invent coordinates.
 
 From Python: `from xflkit import parse_foil, run_polar, run_polars, run_cp, run_geometry`.
+A flapped foil from Python: `parse_foil("naca0005").with_flap(0.7, 5)` (XFoil GDES FLAP, hinge at
+mid-thickness; the polar label gains "flap +5 deg at x/c 0.7"). Below Re ~1e5 compare the change in
+Cl with thin-airfoil theory, 2 pi tau delta with tau = 1 - (theta_h - sin theta_h)/pi and
+cos theta_h = 1 - 2 x_hinge: XFoil gives only about 0.6 of it at Re 3-8e4, less for upward
+deflection of a cambered section, and large deflections often do not converge.
 To compare airfoils on one figure, pass polars of several foils to `xflkit.plot.plot_polars`
 (at most 8; the legend then names each foil, plus its Re when those differ).
 

@@ -12,6 +12,9 @@
         {"y": 0.0, "chord": 0.22, "offset": 0.0,  "dihedral": 3.0, "twist": 0.0,  "foil": "naca2412", "ny": 10},
         {"y": 0.6, "chord": 0.20, "offset": 0.01, "dihedral": 8.0, "twist": -0.5, "foil": "naca2412", "ny": 8},
         {"y": 1.0, "chord": 0.12, "offset": 0.05, "dihedral": 0.0, "twist": -2.0, "foil": "naca2410"}
+      ],
+      "controls": [
+        {"name": "aileron", "y0": 0.6, "y1": 0.95, "hinge": 0.75, "symmetric": false}
       ]
     },
     {
@@ -22,7 +25,8 @@
       "sections": [
         {"y": 0.0,  "chord": 0.12, "offset": 0.0,  "foil": "naca0009", "ny": 6},
         {"y": 0.25, "chord": 0.08, "offset": 0.03, "foil": "naca0009"}
-      ]
+      ],
+      "controls": [{"name": "elevator", "y0": 0.0, "y1": 0.25, "hinge": 0.6}]
     },
     {
       "name": "fin",
@@ -32,7 +36,8 @@
       "sections": [
         {"y": 0.0,  "chord": 0.13, "offset": 0.0,  "dihedral": 90.0, "foil": "naca0009", "ny": 6},
         {"y": 0.17, "chord": 0.07, "offset": 0.05, "foil": "naca0009"}
-      ]
+      ],
+      "controls": [{"name": "rudder", "y0": 0.0, "y1": 0.17, "hinge": 0.6}]
     }
   ]
 }
