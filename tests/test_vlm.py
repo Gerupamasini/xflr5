@@ -91,6 +91,37 @@ class InviscidBenchmarks(unittest.TestCase):
         alpha0 = -r0.CL / ((r1.CL - r0.CL) / 4.0)
         self.assertAlmostEqual(alpha0, -4.15, delta=0.5)  # thin-airfoil zero-lift angle of a 4412
 
+    def test_sideslip_dihedral_effect(self):
+        # rectangular AR 6, 5 deg dihedral: DATCOM gives Cl_beta / Gamma of about -0.72 per rad^2
+        v = VLM(simple_wing(6.0, 1.0, dihedral=5.0))
+        rp, rm = v.solve(4.0, 2.0), v.solve(4.0, -2.0)
+        clb = (rp.Cl_roll - rm.Cl_roll) / math.radians(4.0)
+        self.assertAlmostEqual(clb / math.radians(5.0), -0.72, delta=0.08)
+        r0 = v.solve(4.0)
+        self.assertAlmostEqual(r0.Cl_roll, 0.0, places=8)
+        self.assertAlmostEqual(r0.Cn, 0.0, places=8)
+        # sideslip leaves the symmetric results unchanged to first order
+        self.assertAlmostEqual(rp.CL, r0.CL, delta=0.01 * r0.CL)
+
+    def test_fin_gives_weathercock_stability(self):
+        p = vlm.load_plane(os.path.join(ROOT, "examples", "glider.json"))
+        v = VLM(p)
+        rp, rm = v.solve(3.0, 2.0), v.solve(3.0, -2.0)
+        self.assertGreater(rp.Cn - rm.Cn, 0)  # Cn_beta > 0
+        self.assertLess(rp.CY - rm.CY, 0)  # CY_beta < 0
+        self.assertLess(rp.Cl_roll - rm.Cl_roll, 0)  # dihedral: Cl_beta < 0
+
+    def test_tail_volumes(self):
+        p = vlm.load_plane(os.path.join(ROOT, "examples", "glider.json"))
+        t = {x["surface"]: x for x in vlm.tail_volumes(p)}
+        self.assertEqual(t["elevator"]["kind"], "horizontal")
+        self.assertEqual(t["fin"]["kind"], "vertical")
+        self.assertAlmostEqual(t["elevator"]["area"], 0.05, places=6)
+        mac, xle = p.main.mac
+        lh = 0.80 + p.surfaces[1].mac[1] + 0.25 * p.surfaces[1].mac[0] - (xle + 0.25 * mac)
+        self.assertAlmostEqual(t["elevator"]["volume"], 0.05 * lh / (p.S * p.c), places=9)
+        self.assertAlmostEqual(t["fin"]["volume"], t["fin"]["area"] * t["fin"]["arm"] / (p.S * p.b), places=9)
+
     def test_plane_definition_errors(self):
         with self.assertRaises(ValueError):
             vlm.plane_from_dict({"surfaces": []})

@@ -226,6 +226,13 @@ def _plane_table(r: dict) -> str:
             t += f", V = {st['V_trim']:.2f} m/s"
         parts.append(t)
     out.write("# stability: " + "; ".join(parts) + "\n")
+    if st.get("Cn_beta_per_rad") is not None:
+        out.write(f"# lateral (alpha = {st['lateral_alpha']:.2f} deg): CY_beta = {st['CY_beta_per_rad']:.4f}, "
+                  f"Cl_beta = {st['Cl_beta_per_rad']:.4f}, Cn_beta = {st['Cn_beta_per_rad']:.4f} /rad "
+                  "(stable: Cl_beta < 0, Cn_beta > 0)\n")
+    for t in rf.get("tails", []):
+        sym = "Vv" if t["kind"] == "vertical" else "Vh"
+        out.write(f"# tail '{t['surface']}': S = {t['area']:.4g} m2, arm = {t['arm']:.4g} m, {sym} = {t['volume']:.3f}\n")
     if r["summary"]:
         out.write("# summary: " + ", ".join(f"{k}={_fmt(v)}" for k, v in r["summary"].items()) + "\n")
     for n in r["notes"]:

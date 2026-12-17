@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import xfoil
-from .vlm import VLM, Plane
+from .vlm import VLM, Plane, tail_volumes
 
 G = 9.80665
 RHO_SL = 1.225  # kg/m^3, ISA sea level
@@ -288,6 +288,12 @@ def analyze(plane: Plane, alphas, cond: Conditions, ny: int = 20, ref_point=None
             v_trim = speed_for(st.CL)
             if v_trim and cond.mass:
                 stab["V_trim"] = v_trim
+        # lateral-directional static derivatives (inviscid), at trim or mid-sweep, beta = +-2 deg
+        a_lat = stab.get("alpha_trim", alphas[len(alphas) // 2])
+        rp, rm = vlm.solve(a_lat, 2.0), vlm.solve(a_lat, -2.0)
+        db = math.radians(4.0)
+        stab.update(lateral_alpha=a_lat, CY_beta_per_rad=(rp.CY - rm.CY) / db,
+                    Cl_beta_per_rad=(rp.Cl_roll - rm.Cl_roll) / db, Cn_beta_per_rad=(rp.Cn - rm.Cn) / db)
 
     # summary
     summ = {}
@@ -339,7 +345,9 @@ def analyze(plane: Plane, alphas, cond: Conditions, ny: int = 20, ref_point=None
         "conditions": {"speed": cond.speed, "mass": cond.mass, "rho": cond.rho, "nu": cond.nu,
                        "ncrit": cond.ncrit},
         "reference": {"area": S, "span": b, "chord": c, "aspect_ratio": AR,
-                      "mac": mac, "mac_le_x": xle + plane.main.position[0], "panels": lat.n},
+                      "mac": mac, "mac_le_x": xle + plane.main.position[0], "panels": lat.n,
+                      "tails": [{k: _f(v) if isinstance(v, float) else v for k, v in t.items()}
+                                for t in tail_volumes(plane)]},
         "rows": [{k: v if isinstance(v, int) else _f(v) for k, v in r.items()} for r in rows],
         "stability": {k: _f(v) if isinstance(v, float) else v for k, v in stab.items()},
         "summary": {k: _f(v) for k, v in summ.items()},

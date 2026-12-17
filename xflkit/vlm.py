@@ -113,6 +113,28 @@ class Plane:
         return np.array([p[0] + xle + 0.25 * mac, 0.0, p[2]])
 
 
+def tail_volumes(plane: Plane) -> list[dict]:
+    """Tail volume coefficient of every surface after the main wing.
+
+    A surface whose root segment has a dihedral of 45 deg or more counts as a fin:
+    Vv = Sv lv / (S b); any other as a horizontal tail: Vh = Sh lh / (S c). The arms run
+    from the quarter chord of the main wing's MAC to the quarter chord of the surface's MAC.
+    """
+    def x_c4(surf: Surface) -> float:
+        mac, xle = surf.mac
+        return surf.position[0] + xle + 0.25 * mac
+
+    x_w = x_c4(plane.main)
+    out = []
+    for s in plane.surfaces[1:]:
+        vertical = abs(s.sections[0].dihedral) >= 45.0
+        arm = x_c4(s) - x_w
+        vol = s.area * arm / (plane.S * (plane.b if vertical else plane.c))
+        out.append({"surface": s.name, "kind": "vertical" if vertical else "horizontal",
+                    "area": s.area, "arm": arm, "volume": vol})
+    return out
+
+
 def _num(d: dict, key: str, default=None, required=False):
     if key not in d:
         if required:
@@ -527,6 +549,9 @@ class VLMResult:
     strip_cl: np.ndarray  # local lift coefficient of each strip (M,)
     strip_gamma: np.ndarray  # strip circulation for V = 1 (M,)
     strip_ai: np.ndarray  # induced angle at each strip from the Trefftz plane, deg (M,)
+    beta: float = 0.0  # sideslip, deg (wind from the right positive)
+    Cl_roll: float = 0.0  # rolling moment / (q S b), right wing down positive
+    Cn: float = 0.0  # yawing moment / (q S b), nose right positive
 
 
 class VLM:
@@ -547,9 +572,9 @@ class VLM:
         self.w_mid = horseshoe_velocity(mid, lat, self.far, self.rc2)
         self.mid = mid
         self.l_vec = lat.B - lat.A
-        # two base solutions (V along x and along z); any alpha is a combination
-        rhs = -np.stack([lat.normal[:, 0], lat.normal[:, 2]], axis=1)
-        self.g_x, self.g_z = np.linalg.solve(self.aic, rhs).T
+        # base solutions for V along x, y and z; any alpha and sideslip is a combination
+        rhs = -lat.normal
+        self.g_x, self.g_y, self.g_z = np.linalg.solve(self.aic, rhs).T
         self._trefftz_setup()
 
     def _trefftz_setup(self):
@@ -577,11 +602,18 @@ class VLM:
         self.strip_matrix = np.zeros((M, lat.n))
         self.strip_matrix[lat.strip_of, np.arange(lat.n)] = 1.0
 
-    def solve(self, alpha_deg: float) -> VLMResult:
+    def solve(self, alpha_deg: float, beta_deg: float = 0.0) -> VLMResult:
+        """Solve at angle of attack alpha and sideslip beta (deg).
+
+        Axes: x downstream, y to the right wing, z up. Positive beta is wind from the right,
+        so the free stream has a -y component. The trailing legs stay along +x, which is the
+        usual small-sideslip approximation. Rolling and yawing moments are returned in the
+        conventional body-axis sense (right wing down, nose right), about the reference point.
+        """
         lat = self.lat
-        a = math.radians(alpha_deg)
-        vinf = np.array([math.cos(a), 0.0, math.sin(a)])
-        gamma = self.g_x * vinf[0] + self.g_z * vinf[2]
+        a, bta = math.radians(alpha_deg), math.radians(beta_deg)
+        vinf = np.array([math.cos(a) * math.cos(bta), -math.sin(bta), math.sin(a) * math.cos(bta)])
+        gamma = self.g_x * vinf[0] + self.g_y * vinf[1] + self.g_z * vinf[2]
         # Kutta-Joukowski on bound segments with local velocity (rho = 1, V = 1)
         vloc = vinf[None, :] + np.einsum("mnk,n->mk", self.w_mid, gamma)
         F = gamma[:, None] * np.cross(vloc, self.l_vec)
@@ -592,6 +624,11 @@ class VLM:
         CY = float(Ftot[1]) / (q * S)
         mom = np.cross(self.mid - self.ref[None, :], F).sum(axis=0)
         Cm = float(mom[1]) / (q * S * c)
+        # x is aft and z up here, so the conventional roll (about x forward) and yaw (about z down)
+        # moments are the negatives of the components in these axes
+        b = self.plane.b
+        Cl_roll = -float(mom[0]) / (q * S * b)
+        Cn = -float(mom[2]) / (q * S * b)
         # Trefftz-plane induced drag
         strip_gamma = self.strip_matrix @ gamma
         vt = np.einsum("mnk,n->mk", self.tz, strip_gamma)  # induced velocity at strip centres
@@ -605,4 +642,5 @@ class VLM:
         strip_cl = np.einsum("mk,mk->m", Fs, ldir) / (q * lat.strip_chord * lat.strip_width)
         # Trefftz downwash is twice the downwash at the lifting line
         strip_ai = np.degrees(np.arctan(0.5 * vn))
-        return VLMResult(alpha_deg, CL, CDi, Cm, CY, gamma, strip_cl, strip_gamma, strip_ai)
+        return VLMResult(alpha_deg, CL, CDi, Cm, CY, gamma, strip_cl, strip_gamma, strip_ai,
+                         beta_deg, Cl_roll, Cn)

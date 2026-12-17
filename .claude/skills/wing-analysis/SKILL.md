@@ -66,6 +66,13 @@ Other options: `--cg X [Z]` (moment reference; enables static margin and trim), 
 - `stability`: CL_alpha, Cm_alpha, neutral point x, static margin (fraction of MAC, relative
   to the moment reference), trim alpha / CL / speed where Cm crosses zero.
   Static margin only means something when `--cg` (or `cg` in the file) is the real CG.
+  Also lateral-directional static derivatives at the trim alpha (else mid-sweep), from
+  sideslip ±2°: `CY_beta_per_rad`, `Cl_beta_per_rad` (dihedral effect, stable < 0),
+  `Cn_beta_per_rad` (weathercock, stable > 0). From Python: `VLM(plane).solve(alpha, beta)`
+  returns `Cl_roll` and `Cn` (conventional signs, about the reference point).
+- `reference.tails`: area, arm (wing MAC c/4 to tail MAC c/4) and volume coefficient of each
+  tail surface: Vh = Sh·lh/(S·c), and Vv = Sv·lv/(S·b) for fins (root dihedral ≥ 45°).
+  Typical ranges as a sanity check: Vh 0.4–0.7, Vv 0.02–0.05 (models and light aircraft).
 - `summary`: (L/D)max, minimum power and sink, `alpha_first_local_stall`.
 - `span.strips`: local Cl, Cl_max_2d at the local Re, Cd, Re, induced angle at one alpha.
 
@@ -73,7 +80,15 @@ Honest reporting:
 - Lift is linear (VLM): no stall. When a strip's Cl passes its 2D Cl_max the row counts it in
   `stalled_strips` and the summary gives `alpha_first_local_stall`; say that results at and above
   it are not reliable, and that wing CL_max ≈ CL at first local stall (critical-section estimate).
-- Fuselage, interference, propeller and control deflections are not modelled.
+- Fuselage, interference, propeller and control deflections are not modelled. A fuselage or
+  hull moves the neutral point forward and lowers Cn_beta (often a lot for a deep hull); when
+  sizing tails, add an empirical estimate (e.g. Raymer: ΔCm_α = K_f W_f² L_f /(c S) per deg,
+  Cn_β,fus = −1.3 Vol/(S b)·(D_f/W_f) per rad) and say it is an estimate.
+- Sideslip keeps the wake along x (small-beta approximation) and forces act on bound
+  vortices only, so an unswept flat wing shows no Cn_beta of its own.
+- A fin whose root lies in the plane of a tilted tailplane makes the two lattices cross:
+  Cn_beta then swings by tens of percent with millimetre changes. Raise the fin root a few
+  mm above the tailplane (or compare ±5 mm) before quoting Cn_beta or sizing a fin.
 - Viscous drag is looked up at each strip's local Cl, which already includes the induced angle,
   as xflr5 does; it is a good estimate for attached flow.
 - `notes` lists caveats from the run; pass them on.
@@ -82,4 +97,5 @@ Honest reporting:
 
 Warren-12 wing: CL_alpha 2.741 vs 2.743, Cm_alpha -3.091 vs -3.10 (reference lifting-surface
 values). Elliptic wing e → 1.00. Rectangular AR 6: e 0.982, converged at the default mesh.
-NACA 4412 wing zero-lift angle within 0.5° of thin-airfoil theory.
+NACA 4412 wing zero-lift angle within 0.5° of thin-airfoil theory. Rectangular AR 6 with
+5° dihedral: Cl_beta/Γ = −0.73 per rad² (DATCOM about −0.72).
